@@ -492,6 +492,27 @@ test("adding the first pane creates a window and names its initial block", async
   });
 });
 
+test("closing session, window, and pane issues guarded rex kill/close commands", async () => {
+  const rex = mockRex();
+  assert.deepEqual(
+    await handleRexLayoutRpc("rexClosePane", { session, block }, rex),
+    { ok: true, session, block },
+  );
+  assert.deepEqual(
+    await handleRexLayoutRpc("rexCloseWindow", { session, window: "window:w1" }, rex),
+    { ok: true, session, window: "window:w1" },
+  );
+  assert.deepEqual(
+    await handleRexLayoutRpc("rexCloseSession", { session }, rex),
+    { ok: true, session },
+  );
+  assert.deepEqual(rex.calls, [
+    ["raw", "block", "close", "-s", session, "--", block],
+    ["raw", "window", "close", "-s", session, "--", "window:w1"],
+    ["raw", "session", "kill", "--", session],
+  ]);
+});
+
 test("slash menus are agent-specific and a plain terminal has an empty menu", async () => {
   const rex = mockRex();
   for (const [agent, sample] of [
@@ -528,6 +549,11 @@ test("invalid Rex parameters are rejected before issuing a command", async () =>
     ["rexSplitPane", { cwd: "../project", direction: "below" }],
     ["rexZoomPane", { on: "false" }],
     ["rexZoomPane", { block: "", on: false }],
+    ["rexCloseSession", { session: "--all" }],
+    ["rexCloseWindow", { window: "" }],
+    ["rexCloseWindow", { window: "--all" }],
+    ["rexClosePane", { block: "" }],
+    ["rexClosePane", { block: "--all" }],
     ["unknown", {}],
   ]) {
     await assert.rejects(

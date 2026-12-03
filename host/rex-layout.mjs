@@ -138,6 +138,19 @@ export async function handleRexLayoutRpc(kind, args, rex, firstPane = false) {
       await rex.raw("zoom", "-s", session, block, args.on ? "--on" : "--off");
       return { ok: true, on: args.on };
     }
+    case "rexCloseSession":
+      await rex.raw("session", "kill", "--", session);
+      return { ok: true, session };
+    case "rexCloseWindow": {
+      const window = targetId(args.window, "标签页标识无效");
+      await rex.raw("window", "close", "-s", session, "--", window);
+      return { ok: true, session, window };
+    }
+    case "rexClosePane": {
+      const block = targetId(args.block, "窗格标识无效");
+      await rex.raw("block", "close", "-s", session, "--", block);
+      return { ok: true, session, block };
+    }
     default:
       throw fail("未知 Rex 布局操作");
   }

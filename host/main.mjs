@@ -577,6 +577,9 @@ async function api(id, a) {
     [
       "create",
       "rename",
+      "rexCloseSession",
+      "rexCloseWindow",
+      "rexClosePane",
       "send",
       "interrupt",
       "answer",
@@ -592,7 +595,59 @@ async function api(id, a) {
     if (previous) return previous;
   }
   if (a.kind === "create" || a.kind === "rename") return changeSession(id, a);
+  if (["rexCloseSession", "rexCloseWindow", "rexClosePane"].includes(a.kind))
+    return closeRexTarget(id, a);
   return paneAction(id, a);
+}
+async function closeRexTarget(id, a) {
+  const { lease, ...business } = a;
+  return store.once(id, a.op, business, async () => {
+    if (
+      typeof a.session !== "string" ||
+      !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(a.session)
+    )
+      throw fail("会话标识无效");
+    let view;
+    try {
+      view = await rex.json("session", "inspect", "--json", "--", a.session);
+    } catch {
+      throw fail("会话已关闭");
+    }
+    if (view.session_id !== a.session) throw fail("会话已关闭");
+    const windows = view.windows ?? [];
+    const windowBlocks = (w) =>
+      (w.layers ?? []).flatMap((layer) =>
+        (layer.blocks ?? []).map((b) => b.block_id).filter(Boolean),
+      );
+    let affected = [];
+    if (a.kind === "rexCloseSession") {
+      affected = windows.flatMap(windowBlocks);
+    } else if (a.kind === "rexCloseWindow") {
+      if (
+        typeof a.window !== "string" ||
+        !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(a.window)
+      )
+        throw fail("标签页标识无效");
+      const targetWindow = windows.find((w) => w.window_id === a.window);
+      if (!targetWindow) throw fail("标签页已关闭");
+      affected = windowBlocks(targetWindow);
+    } else {
+      if (
+        typeof a.block !== "string" ||
+        !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(a.block)
+      )
+        throw fail("窗格标识无效");
+      const allBlocks = windows.flatMap(windowBlocks);
+      if (!allBlocks.includes(a.block)) throw fail("窗格已关闭");
+      affected = [a.block];
+    }
+    const result = await handleRexLayoutRpc(a.kind, a, rex);
+    inventoryCache = null;
+    if (a.kind === "rexCloseSession")
+      store.db.prepare("delete from watches where session=?").run(a.session);
+    for (const bid of affected) paneHub.notify(bid);
+    return result;
+  });
 }
 async function changeSession(id, a) {
   const { lease, ...business } = a;
