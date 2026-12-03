@@ -1,0 +1,39 @@
+{
+  "name": "pokerex-cli",
+  "version": "0.1.0",
+  "description": "Mac CLI and mTLS/relay companion service for Pokerex iOS and Rex terminals",
+  "type": "module",
+  "bin": {
+    "pokerex": "./bin/pokerex.mjs"
+  },
+  "files": [
+    "bin/",
+    "cli/",
+    "host/",
+    "mac/",
+    "scripts/"
+  ],
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/horseson2018/pokerex-cli.git"
+  },
+  "homepage": "https://github.com/horseson2018/pokerex-cli#readme",
+  "scripts": {
+    "cli": "node bin/pokerex.mjs",
+    "start": "node bin/pokerex.mjs start",
+    "host": "node host/main.mjs",
+    "relay": "node host/relay.mjs",
+    "admin": "node host/admin.mjs",
+    "test": "node --test test/*.mjs"
+  },
+  "dependencies": {
+    "ghostty-web": "0.4.0",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "prettier": "3.10.1"
+  }
+}
