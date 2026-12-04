@@ -18,7 +18,13 @@ import { credentials, peer, hexHash, invitation } from "./security.mjs";
 import { Store } from "./store.mjs";
 import { notifyRelay } from "./push.mjs";
 import { lockState } from "./lock.mjs";
-import { Rex, mapDiscovery, resolvePaneName, resolveTabName } from "./rex.mjs";
+import {
+  Rex,
+  graphicsForFrame,
+  mapDiscovery,
+  resolvePaneName,
+  resolveTabName,
+} from "./rex.mjs";
 import { Run } from "./codex.mjs";
 import { resolveAttachments, saveAttachment, terminalAttachmentLine } from "./attachments.mjs";
 import { ManualAgents } from "./manual-agents.mjs";
@@ -28,6 +34,8 @@ import { PaneHub } from "./pane-hub.mjs";
 import { ptyAnswer, ptyInterrupt, ptySend } from "./pty-chat.mjs";
 import { handleDockRpc } from "./pane-dock.mjs";
 import { handleRexLayoutRpc } from "./rex-layout.mjs";
+import { MediaRegistry, extractLocalImagePaths } from "./media.mjs";
+import { anchorTerminalImages } from "./terminal-images.mjs";
 
 process.umask(0o077);
 const cfg = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -46,8 +54,98 @@ const rex = new Rex(cfg.rex),
     }),
   );
 const manual = new ManualAgents(store, dir);
+const media = new MediaRegistry({
+  cacheDir: join(dir, "media-cache"),
+  codexRoot: manual.codex,
+});
 const viewports = new TerminalViewports(rex.server);
 const paneHub = new PaneHub(rex);
+const mediaRoots = () => [manual.codex, join(dir, "attachments")];
+
+function hydrateTurnsMedia(deviceId, turns, cwd, threadId) {
+  if (!Array.isArray(turns) || !turns.length) return turns;
+  const roots = mediaRoots();
+  return turns.map((turn) => {
+    const generatedIds = new Set();
+    const items = (turn.items ?? []).map((item) => {
+      const { _media, ...rest } = item;
+      const images = [];
+      const imageLinks = {};
+      const seenItemIds = new Set();
+      const pushImage = (ref) => {
+        if (!ref) return;
+        if (ref.sourcePath) imageLinks[ref.sourcePath] = ref;
+        if (seenItemIds.has(ref.id)) return;
+        seenItemIds.add(ref.id);
+        images.push(ref);
+      };
+      if (Array.isArray(_media)) {
+        for (const m of _media) {
+          const ref = media.registerPath(deviceId, m.path, {
+            name: m.name,
+            status: m.status,
+            prompt: m.prompt,
+            transparent: m.transparent,
+            itemId: m.codexItemId || item.id,
+            codexFallback:
+              m.codexItemId && threadId
+                ? { thread: threadId, itemId: m.codexItemId }
+                : undefined,
+          });
+          if (ref) {
+            pushImage(ref);
+            if (item.type === "imageGeneration") generatedIds.add(ref.id);
+          }
+        }
+      }
+      if (
+        (item.type === "agentMessage" || item.type === "历史索引 · Agent") &&
+        typeof item.text === "string" &&
+        item.text
+      ) {
+        for (const found of extractLocalImagePaths(item.text, cwd, roots)) {
+          const ref = media.registerPath(deviceId, found.path, {
+            name: found.name,
+            sourcePath: found.sourcePath,
+          });
+          if (!ref) continue;
+          imageLinks[found.sourcePath] = ref;
+          if (!generatedIds.has(ref.id) && !seenItemIds.has(ref.id)) {
+            seenItemIds.add(ref.id);
+            images.push(ref);
+          }
+        }
+      }
+      return {
+        ...rest,
+        ...(images.length ? { images } : {}),
+        ...(Object.keys(imageLinks).length ? { imageLinks } : {}),
+      };
+    });
+    return { ...turn, items };
+  });
+}
+
+function hydrateDetailMedia(deviceId, detail, cwd) {
+  if (!detail || !Array.isArray(detail.turns)) return detail;
+  return {
+    ...detail,
+    turns: hydrateTurnsMedia(deviceId, detail.turns, cwd, detail.thread),
+  };
+}
+
+function attachScreenImages(deviceId, rawFrame, turns, cwd) {
+  const placements = anchorTerminalImages({
+    frame: rawFrame,
+    vtGraphics: graphicsForFrame(rawFrame),
+    turns: turns ?? [],
+    cwd,
+    allowedRoots: mediaRoots(),
+    deviceId,
+    media,
+  });
+  return placements.length ? { ...rawFrame, images: placements } : rawFrame;
+}
 const catalogPulses = new CatalogPulses();
 const observedChats = new Map();
 const pulseKey = (s, b) => JSON.stringify([s, b.id, b.stamp, b.run, b.thread]);
@@ -567,6 +665,8 @@ async function api(id, a) {
   }
   if (a.kind === "rexSlashCommands")
     return handleRexLayoutRpc(a.kind, a, rex);
+  if (a.kind === "readMedia")
+    return media.read(id, a.mediaId, a.variant ?? "thumb");
   if (a.kind === "uploadImage" || a.kind === "uploadFile") {
     const { lease, data, ...fields } = a;
     if (typeof data !== "string") throw fail("图片 Base64 无效");
@@ -818,7 +918,13 @@ async function paneAction(id, a) {
         handleDockRpc(a.kind, a, paneCwd),
       );
     }
-    return handleDockRpc(a.kind, a, paneCwd);
+    const dockRes = await handleDockRpc(a.kind, a, paneCwd);
+    if (a.kind === "dockFileRead" && dockRes?._imagePath) {
+      const { _imagePath, _imageName, ...clean } = dockRes;
+      const image = media.registerPath(id, _imagePath, { name: _imageName });
+      return image ? { ...clean, image } : clean;
+    }
+    return dockRes;
   }
   if (REX_LAYOUT_KINDS.has(a.kind)) return rexLayoutAction(a, paneCwd);
   if (a.kind === "autoAssociate") {
@@ -896,7 +1002,9 @@ async function paneAction(id, a) {
       return null;
     };
     let latestLoc = located,
-      latestCap = b;
+      latestCap = b,
+      latestChatTurns = [],
+      pendingChat = null;
     let firstPass = true;
     return paneHub.sync({
       deviceId: id,
@@ -922,23 +1030,48 @@ async function paneAction(id, a) {
           ptyWritable: !!latestCap.ptyWritable,
         };
       },
-      getChat: async () => {
+      getChat: () => {
         const cap = latestCap;
-        const chat = await readDetail(latestLoc, cap);
-        const summary = cap.manual && chatPulse(chat);
-        if (summary)
-          observedChats.set(pulseKey(a.session, cap), {
-            ...summary,
-            updatedAt: chat.sourceUpdated,
-            sourceAt: chat.sourceUpdated,
-          });
-        return chat;
+        const loc = latestLoc;
+        pendingChat = (async () => {
+          const cwd =
+            loc.cwd ||
+            manualTargets.get(loc.block.id)?.m?.cwd ||
+            byBlock.get(loc.block.id)?.cwd ||
+            "";
+          const chat = hydrateDetailMedia(id, await readDetail(loc, cap), cwd);
+          latestChatTurns = chat?.turns ?? [];
+          const summary = cap.manual && chatPulse(chat);
+          if (summary)
+            observedChats.set(pulseKey(a.session, cap), {
+              ...summary,
+              updatedAt: chat.sourceUpdated,
+              sourceAt: chat.sourceUpdated,
+            });
+          return chat;
+        })();
+        return pendingChat;
       },
       getScreen: async () => {
         metrics.screens++;
-        const frame = await rex.screen(a);
+        const [rawFrame, chat] = await Promise.all([
+          rex.screen(a),
+          pendingChat?.catch(() => null),
+        ]);
+        const cwd =
+          latestLoc.cwd ||
+          manualTargets.get(latestLoc.block.id)?.m?.cwd ||
+          byBlock.get(latestLoc.block.id)?.cwd ||
+          "";
+        const frame = attachScreenImages(
+          id,
+          rawFrame,
+          chat?.turns ?? latestChatTurns,
+          cwd,
+        );
         return {
           ...frame,
+          frameID: hexHash(JSON.stringify(rawFrame)),
           stamp: latestLoc.stamp,
           run: latestCap.run,
           thread: latestCap.thread,
@@ -993,24 +1126,39 @@ async function paneAction(id, a) {
         throw fail("原对话的结构化记录暂不可读取，可切换原终端");
       });
     await recheck();
-    return {
-      ...page,
-      mode: "history",
-      stamp,
-      run: b.run,
-      thread: b.thread,
-      source: b.source,
-      requests: [],
-    };
+    return hydrateDetailMedia(
+      id,
+      {
+        ...page,
+        mode: "history",
+        stamp,
+        run: b.run,
+        thread: b.thread,
+        source: b.source,
+        requests: [],
+      },
+      paneCwd,
+    );
   }
   if (["candidates", "associate"].includes(a.kind))
     throw fail("窗格来源已变更");
   if (a.kind === "screen") {
     metrics.screens++;
-    const frame = await rex.screen(a);
+    const rawFrame = await rex.screen(a);
+    let turns = [];
+    if (r?.summary().writable && b.mode === "live") {
+      turns = hydrateDetailMedia(id, r.snapshot(), paneCwd)?.turns ?? [];
+    } else if (b.manual && b.thread) {
+      const m = manualTargets.get(block.id)?.m;
+      if (m) {
+        const page = await manual.page(m, b.thread, null, 20).catch(() => null);
+        turns = hydrateDetailMedia(id, page ? { ...page, thread: b.thread } : null, paneCwd)?.turns ?? [];
+      }
+    }
+    const frame = attachScreenImages(id, rawFrame, turns, paneCwd);
     return {
       ...frame,
-      ...(b.manual && { frameID: hexHash(JSON.stringify(frame)) }),
+      ...(b.manual && { frameID: hexHash(JSON.stringify(rawFrame)) }),
       stamp,
       run: b.run,
       thread: b.thread,
@@ -1023,20 +1171,24 @@ async function paneAction(id, a) {
     )
       throw fail("原运行已变更");
     if (r?.summary().writable && b.mode === "live")
-      return { ...r.snapshot(), mode: "live", stamp };
+      return hydrateDetailMedia(id, { ...r.snapshot(), mode: "live", stamp }, paneCwd);
     const h = store.history(block.id);
-    return {
-      mode: b.mode,
-      stamp,
-      run: b.run,
-      thread: b.thread,
-      turns: h && b.mode === "history" ? JSON.parse(h.history) : [],
-      requests: [],
-    };
+    return hydrateDetailMedia(
+      id,
+      {
+        mode: b.mode,
+        stamp,
+        run: b.run,
+        thread: b.thread,
+        turns: h && b.mode === "history" ? JSON.parse(h.history) : [],
+        requests: [],
+      },
+      paneCwd,
+    );
   }
   if (a.kind === "older") {
     if (!r || b.mode !== "live") return { turns: [] };
-    return r.older(a);
+    return hydrateDetailMedia(id, { ...(await r.older(a)), thread: b.thread }, paneCwd);
   }
   if (
     !a.stamp ||

@@ -4,11 +4,16 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { renderFrameCached } from "./vt.mjs";
+import { parseVtGraphics } from "./terminal-images.mjs";
 import { fileURLToPath } from "node:url";
 
 // A process sample can only be inspected through the Rex socket and pane
 // that produced it. Keep this provenance out of the serializable Rex result.
 const foregroundReaders = new WeakMap();
+const frameGraphics = new WeakMap();
+export function graphicsForFrame(frame) {
+  return frameGraphics.get(frame) ?? [];
+}
 
 export function execute(
   bin,
@@ -239,7 +244,7 @@ export class Rex {
             m.name === "alt_screen_legacy" ||
             m.name === "alt_screen_save_cursor_clear_enter"),
       );
-    return {
+    const rendered = {
       ...structuredClone(
         renderFrameCached(t.block, vt, size.columns, size.rows),
       ),
@@ -247,6 +252,9 @@ export class Rex {
         modeList.find((m) => m.name === "cursor_visible")?.set !== false,
       ...(altScreen ? { altScreen: true } : {}),
     };
+    const graphics = parseVtGraphics(vt, size.columns, size.rows);
+    if (graphics.length) frameGraphics.set(rendered, graphics);
+    return rendered;
   }
   async previewTail(t) {
     const limit = 8192;

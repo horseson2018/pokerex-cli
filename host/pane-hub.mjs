@@ -181,9 +181,13 @@ export class PaneHub {
           const value = status?.[field] ?? chat?.[field];
           if (value !== undefined) capabilities[field] = value;
         }
-        // Match the legacy screen RPC fingerprint, which precedes binding fields.
-        const { frameID, stamp, run, thread, ...raw } = frame;
-        const screenHash = frameID || hash(raw);
+        // Match the legacy screen RPC fingerprint, which precedes binding fields
+        // and terminal image overlay metadata.
+        const { frameID, stamp, run, thread, images, ...raw } = frame;
+        const rawFrameID = frameID || hash(raw);
+        const screenHash = images?.length
+          ? hash([rawFrameID, images])
+          : rawFrameID;
         const chatVersion = hash([chat, status, binding]);
         const versions = { chatVersion, screenHash, ...binding };
         const chatChanged = chatVersion !== args.chatVersion;
@@ -195,8 +199,8 @@ export class PaneHub {
             ...capabilities,
             ...(chatChanged && { chat }),
             ...(screenChanged && {
-              screen: { ...frame, frameID: screenHash },
-              screenPrompt: parseScreenPrompt(frame, screenHash),
+              screen: { ...frame, frameID: rawFrameID },
+              screenPrompt: parseScreenPrompt(frame, rawFrameID),
             }),
           };
         const remaining = deadline - performance.now();

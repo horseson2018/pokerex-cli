@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, stat, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { inspectImageBuffer } from "./media.mjs";
 
 const exec = promisify(execFile);
 const MAX_LINES = 2000;
@@ -258,8 +259,19 @@ export async function dockFileRead(cwd, { relPath }) {
       if (!bytesRead) break;
       length += bytesRead;
     }
-    if (buffer.subarray(0, Math.min(length, 4096)).includes(0))
+    if (buffer.subarray(0, Math.min(length, 4096)).includes(0)) {
+      const imageInfo = inspectImageBuffer(buffer.subarray(0, length));
+      if (imageInfo) {
+        return {
+          binary: true,
+          truncated: false,
+          content: "",
+          _imagePath: target,
+          _imageName: basename(target),
+        };
+      }
       return { binary: true, truncated: false, content: "" };
+    }
     const truncated = length > MAX_BYTES;
     const content = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
       buffer.subarray(0, Math.min(length, MAX_BYTES)),

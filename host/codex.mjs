@@ -560,7 +560,60 @@ function userMessageText(item) {
   }
   return parts.join("\n");
 }
+function userMessageMedia(item) {
+  if (!Array.isArray(item.content)) return [];
+  const media = [];
+  for (const part of item.content) {
+    if (part.type !== "localImage" && part.type !== "image") continue;
+    let path = part.path || "";
+    if (!path && typeof part.url === "string" && part.url.startsWith("file://")) {
+      try {
+        path = new URL(part.url).pathname;
+      } catch {}
+    }
+    if (path) media.push({ path, name: basename(path) || part.name || "image.png" });
+  }
+  return media;
+}
 export function projectItem(i) {
+  if (i.type === "imageGeneration") {
+    const savedPath = typeof i.savedPath === "string" ? i.savedPath : "";
+    const prompt = typeof i.revisedPrompt === "string" ? i.revisedPrompt : "";
+    const failure =
+      typeof i.failure === "string"
+        ? i.failure
+        : i.failure?.message ?? "";
+    return {
+      id: i.id,
+      type: "imageGeneration",
+      text: prompt,
+      output: failure,
+      status: i.status,
+      files: [],
+      _media: [
+        {
+          path: savedPath,
+          name: savedPath ? basename(savedPath) : "generated.png",
+          status: i.status,
+          prompt,
+          transparent: i.transparentBackground === true,
+          codexItemId: i.id,
+        },
+      ],
+    };
+  }
+  if (i.type === "imageView") {
+    const path = typeof i.path === "string" ? i.path : "";
+    return {
+      id: i.id,
+      type: "imageView",
+      text: path ? basename(path) : "",
+      output: path,
+      status: i.status,
+      files: [],
+      ...(path ? { _media: [{ path, name: basename(path) }] } : {}),
+    };
+  }
   const text =
     i.type === "userMessage" && Array.isArray(i.content)
       ? userMessageText(i)
@@ -569,6 +622,7 @@ export function projectItem(i) {
         i.content?.map?.((c) => c.text ?? "").join("\n") ??
         i.name ??
         "");
+  const media = i.type === "userMessage" ? userMessageMedia(i) : [];
   return {
     id: i.id,
     type: i.type,
@@ -581,5 +635,6 @@ export function projectItem(i) {
     exitCode: i.exitCode,
     status: i.status,
     files: i.changes?.map((c) => ({ path: c.path, diff: c.diff ?? "" })) ?? [],
+    ...(media.length ? { _media: media } : {}),
   };
 }
