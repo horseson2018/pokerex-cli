@@ -208,7 +208,7 @@ function send(res, status, data) {
   });
   res.end(JSON.stringify(data));
 }
-function updated(run) {
+function updated(run, completedTurn) {
   invalidated++;
   if (run.target?.block) paneHub.notify(run.target.block);
   if (run.lastGeneration !== run.generation) {
@@ -224,6 +224,13 @@ function updated(run) {
       }
     }, 120);
   if (!run.target || !run.thread || run.closed || run.switching) return;
+  if (completedTurn)
+    recordSignal("complete:" + run.thread + ":" + completedTurn, run.target, {
+      status: "completed",
+      turn: completedTurn,
+      thread: run.thread,
+      run: run.id,
+    });
   for (const q of run.requests.values())
     recordSignal("req:" + q.id, run.target, {
       request: q.id,
@@ -239,20 +246,28 @@ function updated(run) {
       });
 }
 function recordSignal(key, t, data) {
-  if (!store.signal(key, t.session, t.block, data)) return;
-  for (const { device } of store.db
-    .prepare("select device from watches where session=?")
-    .all(t.session)) {
-    const event = hexHash(device + key);
-    store.set("push:" + device + ":" + event, {
-      session: t.session,
-      block: t.block,
-      ...data,
-    });
-    if (settings.enabled)
-      store.db
-        .prepare("insert or ignore into outbox values(?,?,?)")
-        .run(event, device, Date.now());
+  store.db.exec("begin immediate");
+  try {
+    if (store.signal(key, t.session, t.block, data)) {
+      for (const { device } of store.db
+        .prepare("select device from watches where session=?")
+        .all(t.session)) {
+        const event = hexHash(device + key);
+        store.set("push:" + device + ":" + event, {
+          session: t.session,
+          block: t.block,
+          ...data,
+        });
+        if (settings.enabled)
+          store.db
+            .prepare("insert or ignore into outbox values(?,?,?)")
+            .run(event, device, Date.now());
+      }
+    }
+    store.db.exec("commit");
+  } catch (error) {
+    store.db.exec("rollback");
+    throw error;
   }
 }
 function rememberDecision(run, result) {
@@ -286,8 +301,19 @@ async function drainNotifications() {
       .all()) {
       const token = store.get("apns:" + row.device);
       const target = store.get("push:" + row.device + ":" + row.event);
-      if (token && store.device(row.device) && signalSource(target))
-        await notifyRelay(settings.remote, { event: row.event, token });
+      if (
+        token &&
+        store.device(row.device) &&
+        signalSource(target) &&
+        store.db
+          .prepare("select 1 from watches where device=? and session=?")
+          .get(row.device, target.session)
+      )
+        await notifyRelay(settings.remote, {
+          event: row.event,
+          token,
+          completed: target.status === "completed",
+        });
       store.db.prepare("delete from outbox where event=?").run(row.event);
     }
   } finally {
@@ -575,6 +601,15 @@ async function openEvent(device, event) {
   const expired = { disposition: "expired", session: target.session };
   const source = signalSource(target);
   if (source === "codex") {
+    if (target.status === "completed") {
+      try {
+        const { session, block, instance } = await locate(target, false, true);
+        const pane = capability(session, block, instance);
+        if (pane.run === target.run && pane.thread === target.thread)
+          return { ...target, disposition: "completed" };
+      } catch {}
+      return expired;
+    }
     const run = byBlock.get(target.block);
     if (target.request) {
       const result = store.get("decision:" + target.request);

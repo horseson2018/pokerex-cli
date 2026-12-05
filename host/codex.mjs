@@ -217,6 +217,7 @@ export class Run {
       return;
     }
     if (p.threadId === this.thread) {
+      let completedTurn;
       if (m.method === "serverRequest/resolved") {
         const key = messageKey(p.requestId);
         this.resolve(key, "ended", "codex");
@@ -232,6 +233,8 @@ export class Run {
       if (m.method === "turn/completed") {
         if (this.active === p.turn.id) this.active = null;
         const t = this.getTurn(p.turn.id);
+        if (p.turn.status === "completed" && t.status !== "completed")
+          completedTurn = t.id;
         t.status = p.turn.status;
         t.error = p.turn.error?.message;
         t.endedAt = completedAt(p.turn) ?? t.endedAt ?? Date.now();
@@ -260,7 +263,7 @@ export class Run {
       }
       if (m.method === "turn/diff/updated")
         this.getTurn(p.turnId).diff = p.diff;
-      this.changed(this);
+      this.changed(this, completedTurn);
     }
     this.forward(m);
   }

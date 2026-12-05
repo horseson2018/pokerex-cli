@@ -96,6 +96,26 @@ test("Codex completion times survive resume and appear in snapshot and older pag
   assert.equal(Object.hasOwn(older.turns[2], "endedAt"), false);
 });
 
+test("Codex only reports new successful completion events for its current thread", () => {
+  const completed = [];
+  const run = new Run("", "", (_, turn) => {
+    if (turn) completed.push(turn);
+  });
+  const threadId = "thread";
+  run.bind({ id: threadId, turns: [{ id: "history", status: "completed", items: [] }] });
+  const finish = (id, status, thread = threadId) => run.fromServer({
+    method: "turn/completed",
+    params: { threadId: thread, turn: { id, status } },
+  });
+  finish("history", "completed");
+  finish("other", "completed", "other-thread");
+  finish("failed", "failed");
+  finish("interrupted", "interrupted");
+  finish("live", "completed");
+  finish("live", "completed");
+  assert.deepEqual(completed, ["live"]);
+});
+
 test("agy archive selection exposes metadata, checks exact workspace and pages source chunks", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pf-index-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

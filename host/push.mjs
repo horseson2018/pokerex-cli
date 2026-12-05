@@ -58,9 +58,12 @@ export class NotificationProvider {
     this.inFlight.set(n.event, task);
     return task;
   }
-  async send({ token, event }) {
+  async send({ token, event, completed }) {
     const payload = {
-      aps: { alert: "有一个会话需要处理", sound: "default" },
+      aps: {
+        alert: completed === true ? "有一个会话已完成" : "有一个会话需要处理",
+        sound: "default",
+      },
       event,
     };
     if (this.cfg.notifySocket)
